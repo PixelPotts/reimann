@@ -8,7 +8,7 @@ import numpy as np
 import matplotlib
 matplotlib.use('TkAgg')
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Slider
+from matplotlib.widgets import Slider, CheckButtons
 from sympy import primerange
 import math
 
@@ -37,8 +37,10 @@ def build_grid(w, h):
 # Initial dimensions
 init_w, init_h = 100, 100
 
+inverted = [False]
+
 fig, ax = plt.subplots(1, 1, figsize=(9, 9))
-plt.subplots_adjust(bottom=0.18)
+plt.subplots_adjust(bottom=0.18, right=0.85)
 
 grid = build_grid(init_w, init_h)
 im = ax.imshow(grid, cmap='inferno', interpolation='nearest', aspect='equal')
@@ -66,6 +68,22 @@ def update(val):
     ax.set_ylim(h - 0.5, -0.5)
     fig.canvas.draw_idle()
 
+
+def get_cmap():
+    return 'inferno_r' if inverted[0] else 'inferno'
+
+# Invert checkbox
+ax_chk = plt.axes([0.87, 0.45, 0.12, 0.06])
+chk_invert = CheckButtons(ax_chk, ['Invert'], [False])
+
+
+def toggle_invert(label):
+    inverted[0] = not inverted[0]
+    im.set_cmap(get_cmap())
+    fig.canvas.draw_idle()
+
+
+chk_invert.on_clicked(toggle_invert)
 
 slider_w.on_changed(update)
 slider_h.on_changed(update)
