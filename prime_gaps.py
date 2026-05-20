@@ -12,8 +12,8 @@ from PIL import Image
 from sympy import primerange
 import sys
 
-WIDTH = 100
-HEIGHT = 100
+WIDTH = int(sys.argv[1]) if len(sys.argv) > 1 else 100
+HEIGHT = int(sys.argv[2]) if len(sys.argv) > 2 else WIDTH
 TOTAL_PIXELS = WIDTH * HEIGHT
 
 
@@ -71,8 +71,9 @@ def main():
 
     # Generate grayscale image
     img = gaps_to_image(gaps, WIDTH, HEIGHT)
-    img.save("prime_gaps_100x100.png")
-    print(f"\nSaved: prime_gaps_100x100.png")
+    fname = f"prime_gaps_{WIDTH}x{HEIGHT}.png"
+    img.save(fname)
+    print(f"\nSaved: {fname}")
 
     # Also generate a color-mapped version for better visibility
     import matplotlib
@@ -81,7 +82,8 @@ def main():
     import matplotlib.colors as mcolors
 
     grid = np.array(gaps[:TOTAL_PIXELS]).reshape((HEIGHT, WIDTH))
-    fig, ax = plt.subplots(1, 1, figsize=(8, 8))
+    fig_size = max(8, WIDTH / 60)
+    fig, ax = plt.subplots(1, 1, figsize=(fig_size, fig_size))
     im = ax.imshow(grid, cmap='inferno', interpolation='nearest')
     ax.set_title(f'Prime Gaps (primes 2 to {primes[TOTAL_PIXELS]:,})\n'
                  f'Each pixel = one gap, brighter = larger gap')
@@ -89,8 +91,9 @@ def main():
     ax.set_ylabel('Row')
     plt.colorbar(im, ax=ax, label='Gap size')
     plt.tight_layout()
-    plt.savefig("prime_gaps_100x100_color.png", dpi=150)
-    print(f"Saved: prime_gaps_100x100_color.png")
+    fname_color = f"prime_gaps_{WIDTH}x{HEIGHT}_color.png"
+    plt.savefig(fname_color, dpi=150)
+    print(f"Saved: {fname_color}")
 
 
 if __name__ == "__main__":
