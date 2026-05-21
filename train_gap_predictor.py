@@ -25,14 +25,14 @@ def log(msg=""):
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 GAP_FILE        = "prime_gaps.bin"
-SEQ_LEN         = 128           # same as V1 for apples-to-apples comparison
-BATCH_SIZE      = 1024
-EPOCHS          = 5
-LR              = 5e-4
-D_MODEL         = 128
-N_HEADS         = 4
-N_LAYERS        = 3
-D_FF            = 256
+SEQ_LEN         = 256
+BATCH_SIZE      = 256
+EPOCHS          = 30
+LR              = 3e-4
+D_MODEL         = 256
+N_HEADS         = 8
+N_LAYERS        = 6
+D_FF            = 1024
 DROPOUT         = 0.1
 MAX_GAP_VAL     = 400
 NUM_CLASSES     = MAX_GAP_VAL + 1
@@ -40,7 +40,7 @@ VAL_FRAC        = 0.02
 DEVICE          = "cuda" if torch.cuda.is_available() else "cpu"
 CHECKPOINT      = "gap_predictor.pt"
 SAMP_PER_EPOCH  = 10_000_000
-WARMUP_STEPS    = 500           # quick warmup for short run
+WARMUP_STEPS    = 2000
 
 
 # ─── Model ────────────────────────────────────────────────────────────────────
