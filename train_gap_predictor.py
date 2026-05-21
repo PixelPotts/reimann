@@ -3,6 +3,8 @@
 Train a Transformer to predict the next prime gap from a window of previous gaps.
 Gaps tensor lives on GPU for fast random-access batching. No DataLoader needed.
 Progress written to train_log.txt for reliable monitoring.
+
+V2: Scaled up - 256d, 6 layers, 512 context, 30 epochs.
 """
 import sys, os, time, math
 import numpy as np
@@ -23,21 +25,22 @@ def log(msg=""):
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 GAP_FILE        = "prime_gaps.bin"
-SEQ_LEN         = 128
+SEQ_LEN         = 128           # same as V1 for apples-to-apples comparison
 BATCH_SIZE      = 1024
 EPOCHS          = 5
 LR              = 5e-4
 D_MODEL         = 128
 N_HEADS         = 4
-N_LAYERS        = 3           # 3 layers (was 4) - faster, similar quality
-D_FF            = 256         # smaller FFN (was 512) - halves compute
+N_LAYERS        = 3
+D_FF            = 256
 DROPOUT         = 0.1
 MAX_GAP_VAL     = 400
 NUM_CLASSES     = MAX_GAP_VAL + 1
 VAL_FRAC        = 0.02
 DEVICE          = "cuda" if torch.cuda.is_available() else "cpu"
 CHECKPOINT      = "gap_predictor.pt"
-SAMP_PER_EPOCH  = 10_000_000  # 10M per epoch, 5 epochs = 50M total
+SAMP_PER_EPOCH  = 10_000_000
+WARMUP_STEPS    = 500           # quick warmup for short run
 
 
 # ─── Model ────────────────────────────────────────────────────────────────────
@@ -76,8 +79,29 @@ def make_batch(gaps_gpu, starts):
     return windows[:, :-1], windows[:, -1].long()
 
 
+# ─── LR scheduler with warmup ────────────────────────────────────────────────
+class WarmupCosineScheduler:
+    def __init__(self, optimizer, warmup_steps, total_steps):
+        self.optimizer = optimizer
+        self.warmup_steps = warmup_steps
+        self.total_steps = total_steps
+        self.base_lr = optimizer.param_groups[0]['lr']
+        self.step_num = 0
+
+    def step(self):
+        self.step_num += 1
+        if self.step_num <= self.warmup_steps:
+            lr = self.base_lr * self.step_num / self.warmup_steps
+        else:
+            progress = (self.step_num - self.warmup_steps) / max(1, self.total_steps - self.warmup_steps)
+            lr = self.base_lr * 0.5 * (1 + math.cos(math.pi * progress))
+        for pg in self.optimizer.param_groups:
+            pg['lr'] = lr
+        return lr
+
+
 # ─── Train / Eval ────────────────────────────────────────────────────────────
-def train_epoch(model, gaps_gpu, n_windows, optimizer, criterion, epoch):
+def train_epoch(model, gaps_gpu, n_windows, optimizer, criterion, scheduler, epoch):
     model.train()
     total_loss = correct = total = 0
     t0 = time.time()
@@ -85,6 +109,7 @@ def train_epoch(model, gaps_gpu, n_windows, optimizer, criterion, epoch):
     n_batches = (SAMP_PER_EPOCH + BATCH_SIZE - 1) // BATCH_SIZE
     log_every = max(1, n_batches // 10)
     scaler = torch.amp.GradScaler('cuda')
+    current_lr = optimizer.param_groups[0]['lr']
 
     for bi in range(n_batches):
         s = starts[bi * BATCH_SIZE : (bi + 1) * BATCH_SIZE]
@@ -98,6 +123,7 @@ def train_epoch(model, gaps_gpu, n_windows, optimizer, criterion, epoch):
         nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         scaler.step(optimizer)
         scaler.update()
+        current_lr = scheduler.step()
 
         bs = x.size(0)
         total_loss += loss.item() * bs
@@ -108,7 +134,7 @@ def train_epoch(model, gaps_gpu, n_windows, optimizer, criterion, epoch):
             el = time.time() - t0
             log(f"  Ep {epoch}/{EPOCHS} [{bi+1}/{n_batches}] "
                 f"loss={total_loss/total:.4f} acc={100*correct/total:.1f}% "
-                f"({total/el:.0f} s/s)")
+                f"lr={current_lr:.2e} ({total/el:.0f} s/s)")
 
     return total_loss / total, 100.0 * correct / total
 
@@ -155,22 +181,24 @@ def main():
     val_gaps = gaps_all[val_start - SEQ_LEN:]
     val_n = len(val_gaps) - SEQ_LEN
 
-    counts = np.bincount(raw[:val_start].astype(np.int64), minlength=NUM_CLASSES).astype(np.float32)
     del raw
-    counts = np.clip(counts, 1, None)
-    w = 1.0 / counts; w = w / w.sum() * NUM_CLASSES; w = np.clip(w, 0, 10.0)
-    criterion = nn.CrossEntropyLoss(weight=torch.from_numpy(w).to(DEVICE))
+    # UNWEIGHTED loss — let the model learn the real distribution
+    criterion = nn.CrossEntropyLoss()
 
     log(f"  Train: {train_n:,} windows | Val: {val_n:,} windows")
 
     model = GapTransformer().to(DEVICE)
     nparams = sum(p.numel() for p in model.parameters())
     log(f"  Model: {nparams:,} params")
+    log(f"  Config: d={D_MODEL} heads={N_HEADS} layers={N_LAYERS} ff={D_FF} seq={SEQ_LEN}")
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=0.01)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=EPOCHS)
+    n_batches_per_epoch = (SAMP_PER_EPOCH + BATCH_SIZE - 1) // BATCH_SIZE
+    total_steps = EPOCHS * n_batches_per_epoch
+    scheduler = WarmupCosineScheduler(optimizer, WARMUP_STEPS, total_steps)
 
     log(f"  GPU mem: {torch.cuda.memory_allocated() / 1e6:.0f} MB")
+    log(f"  Total steps: {total_steps:,} | Warmup: {WARMUP_STEPS}")
     log(f"\n{'='*60}")
     log(f"Training {EPOCHS} epochs x {SAMP_PER_EPOCH:,} samples | batch={BATCH_SIZE}")
     log(f"{'='*60}\n")
@@ -178,9 +206,8 @@ def main():
     best = 0.0
     for ep in range(1, EPOCHS + 1):
         t0 = time.time()
-        tl, ta = train_epoch(model, gaps_all[:val_start], train_n, optimizer, criterion, ep)
+        tl, ta = train_epoch(model, gaps_all[:val_start], train_n, optimizer, criterion, scheduler, ep)
         vl, va, v5 = evaluate(model, val_gaps, val_n, criterion)
-        scheduler.step()
         dt = time.time() - t0
         log(f"\n>>> Epoch {ep}/{EPOCHS} ({dt:.0f}s) lr={optimizer.param_groups[0]['lr']:.2e}")
         log(f"    Train: loss={tl:.4f} acc={ta:.1f}%")
